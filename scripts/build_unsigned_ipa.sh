@@ -29,6 +29,7 @@ done
 test -f "$project_path/project.pbxproj"
 test -f ios/TLocation/Info.plist
 test -f ios/TLocation/TLocation.entitlements
+bash scripts/prepare_idevice_ffi.sh
 test -f ios/TLocation/idevice/libidevice_ffi.a
 
 mkdir -p "$output_dir"

@@ -54,9 +54,13 @@ private enum IdeviceBridge {
         }
 
         let code = Int(ffiError.pointee.code)
+        let subcode = Int(ffiError.pointee.sub_code)
         let message = string(from: ffiError.pointee.message) ?? fallback
         idevice_error_free(ffiError)
-        return makeError(domain: domain, code: code, message: message)
+        return NSError(domain: domain, code: code, userInfo: [
+            NSLocalizedDescriptionKey: message,
+            "IdeviceFFISubcode": subcode
+        ])
     }
 
     static func mappedFileData(atPath path: String, description: String) throws -> Data {
@@ -92,8 +96,7 @@ private enum IdeviceBridge {
         for context: JITEnableContext,
         _ body: (OpaquePointer, OpaquePointer) throws -> T
     ) throws -> T {
-        let handles = try activeTunnelHandles(for: context)
-        return try body(handles.adapter, handles.handshake)
+        try context.withConnectedTunnel(body)
     }
 
     static func connectClient(
@@ -131,23 +134,20 @@ private enum IdeviceBridge {
         defer { cleanup(client) }
         return try body(client)
     }
-
-    static func activeTunnelHandles(for context: JITEnableContext) throws -> (adapter: OpaquePointer, handshake: OpaquePointer) {
-        try context.ensureTunnel()
-
-        guard let adapterHandle = context.adapterHandle,
-              let handshakeHandle = context.handshakeHandle else {
-            throw makeError(message: "Tunnel is not connected")
-        }
-
-        return (adapterHandle, handshakeHandle)
-    }
 }
 
 extension JITEnableContext {
     func getMountedDeviceCount() throws -> Int {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
-            try IdeviceBridge.withConnectedClient(
+            if DeveloperDiskImageService.usesCryptexDDI {
+                var installed: UnsafeMutablePointer<InstalledCryptexC>?
+                defer { cryptexd_free_installed_cryptex(installed) }
+                if let ffiError = cryptexd_installed_ddi(adapter, handshake, &installed) {
+                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to query installed DDI cryptex")
+                }
+                return installed == nil ? 0 : 1
+            }
+            return try IdeviceBridge.withConnectedClient(
                 fallback: "Failed to connect to image mounter",
                 missingClientMessage: "Image mounter client was not created",
                 connect: { image_mounter_connect_rsd(adapter, handshake, $0) },
@@ -237,6 +237,22 @@ extension JITEnableContext {
                 }
 
                 return result
+            }
+        }
+    }
+
+    func installCryptexDDI(from directoryPath: String) throws {
+        var assets: OpaquePointer?
+        if let ffiError = cryptex1_assets_load(directoryPath, &assets) {
+            throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to load DDI cryptex assets")
+        }
+        guard let assets else {
+            throw IdeviceBridge.makeError(message: "DDI cryptex assets were not loaded")
+        }
+        defer { cryptex1_assets_free(assets) }
+        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+            if let ffiError = cryptexd_install_ddi(adapter, handshake, assets, nil) {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to install DDI cryptex")
             }
         }
     }
@@ -471,6 +487,8 @@ func simulate_location_detailed(
     _ pairingFile: String,
     underlyingNetwork: String
 ) -> LocationSimulationAttemptResult {
+    JITEnableContext.transportLock.lock()
+    defer { JITEnableContext.transportLock.unlock() }
     if let locationSimulation = LocationSimulationState.locationSimulation {
         if let ffiError = location_simulation_set(locationSimulation, latitude, longitude) {
             // Not an error yet: the code below rebuilds the session from
@@ -493,11 +511,15 @@ func simulate_location_detailed(
         }
     }
 
+    // The simulation owns its own adapter. Close the setup adapter before
+    // negotiating another RemotePairing session.
+    JITEnableContext.shared.invalidateTunnel()
     let sequence = ColdBootstrapSequenceNumber.next()
     let timestamp = Date()
     let startedAt = Date()
     var measurements: [ColdBootstrapStageMeasurement] = []
     var retryCount = 0
+    var targetPort = RemotePairingPortResolver.lastAttempt(for: deviceIP)
 
     func result(
         statusCode: Int32,
@@ -509,7 +531,7 @@ func simulate_location_detailed(
                 sequence: sequence,
                 timestamp: timestamp,
                 targetHost: deviceIP,
-                targetPort: 49152,
+                targetPort: targetPort,
                 underlyingNetwork: underlyingNetwork,
                 measurements: measurements,
                 retryCount: retryCount,
@@ -539,7 +561,7 @@ func simulate_location_detailed(
 
     var address = sockaddr_in()
     address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = in_port_t(49152).bigEndian
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
 
     let inetResult = deviceIP.withCString { inet_pton(AF_INET, $0, &address.sin_addr) }
     guard inetResult == 1 else {
@@ -587,8 +609,12 @@ func simulate_location_detailed(
     }
 
     defer { rp_pairing_file_free(pairingHandle) }
+    let candidatePorts = RemotePairingPortResolver.candidates(for: deviceIP)
 
     while true {
+        targetPort = candidatePorts[min(retryCount, candidatePorts.count - 1)]
+        address.sin_port = targetPort.bigEndian
+        RemotePairingPortResolver.recordAttempt(target: deviceIP, port: targetPort)
         let attempt = retryCount + 1
         measurements.append(ColdBootstrapStageMeasurement(
             attempt: attempt,
@@ -614,8 +640,7 @@ func simulate_location_detailed(
 
         if let providerError {
             let ffi = IdeviceBridge.snapshot(from: providerError)
-            let socketErrno = ColdBootstrapErrorClassifier.errno(from: ffi)
-            let stage: ColdBootstrapStage = socketErrno == nil ? .remotePairing : .tcpConnect
+            let stage = ColdBootstrapErrorClassifier.remotePairingFailureStage(from: ffi)
             measurements.append(ColdBootstrapStageMeasurement(
                 attempt: attempt,
                 stage: stage,
@@ -627,7 +652,7 @@ func simulate_location_detailed(
                 ffi: ffi
             )
             LogManager.shared.addErrorLog(
-                "Cold bootstrap attempt \(attempt) failed at \(stage.displayName) for \(deviceIP):49152 — \(failure.detail)"
+                "Cold bootstrap attempt \(attempt) failed at \(stage.displayName) for \(deviceIP):\(targetPort) — \(failure.detail)"
             )
             idevice_error_free(providerError)
             LocationSimulationState.cleanup()
@@ -647,6 +672,8 @@ func simulate_location_detailed(
             Thread.sleep(forTimeInterval: delay)
             continue
         }
+
+        RemotePairingPortResolver.recordSuccess(target: deviceIP, port: targetPort)
 
         // Upstream exposes tunnel_create_rppairing as one synchronous call. Its
         // success proves TCP connected and pairing authenticated, but does not

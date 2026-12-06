@@ -57,7 +57,7 @@ JIT enabling, JavaScript scripting, console/syslog viewer, process inspector, de
 ## Credits & License
 
 - **[StikDebug](https://github.com/StikDebug/StikDebug)** — the upstream project TLocation is derived from, © Stephen Bove (Stik) and the StikDebug contributors. If TLocation is useful to you, star and support the original project. Setup guides live in [StikDebug-Guide](https://github.com/StikDebug/StikDebug-Guide).
-- [idevice](https://github.com/jkcoxson/idevice) by jkcoxson — Rust library for Apple device services (bundled here as `libidevice_ffi.a`, unchanged)
+- [idevice](https://github.com/jkcoxson/idevice) by jkcoxson — Rust library for Apple device services (fetched and verified by `bash scripts/prepare_idevice_ffi.sh` from the repository root)
 - [LocalDevVPN / StosVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044) — loopback VPN that makes on-device pairing possible
 - App icon: original artwork for this fork (blue gradient from StikDebug's icon palette, pin glyph new)
 

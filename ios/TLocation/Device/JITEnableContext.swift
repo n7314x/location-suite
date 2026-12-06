@@ -31,13 +31,9 @@ final class JITEnableContext {
     private var adapter: OpaquePointer?
     private var handshake: OpaquePointer?
 
-    private let tunnelLock = NSLock()
-    private var tunnelConnecting = false
-    private var tunnelSemaphore: DispatchSemaphore?
-    private var lastTunnelError: NSError?
-
-    var adapterHandle: OpaquePointer? { adapter }
-    var handshakeHandle: OpaquePointer? { handshake }
+    // All borrowers and replacements of the opaque handles share this lock.
+    // A replacement must never free handles while an FFI client is using them.
+    static let transportLock = NSRecursiveLock()
 
     private init() {
         // The FFI logger is initialised with both sinks disabled.
@@ -135,15 +131,15 @@ final class JITEnableContext {
         return pairingFile
     }
 
-    private func createTunnel(hostname: String) throws -> TunnelHandles {
+    private func createTunnel(hostname: String, deviceIP: String, port: UInt16) throws -> TunnelHandles {
         let pairingFile = try getPairingFile()
         defer { rp_pairing_file_free(pairingFile) }
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(49152).bigEndian
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_port = port.bigEndian
 
-        let deviceIP = DeviceConnectionContext.targetIPAddress
         let parseResult = deviceIP.withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
         guard parseResult == 1 else {
             throw makeError("Failed to parse target IP address.", code: -18)
@@ -168,6 +164,7 @@ final class JITEnableContext {
         }
 
         if let ffiError {
+            tunnel.free()
             throw error(from: ffiError, fallback: "Failed to create tunnel")
         }
 
@@ -180,64 +177,76 @@ final class JITEnableContext {
         return tunnel
     }
 
+    private func invalidateLocked() {
+        if let handshake { rsd_handshake_free(handshake) }
+        if let adapter { adapter_free(adapter) }
+        handshake = nil
+        adapter = nil
+    }
+
+    func invalidateTunnel() {
+        Self.transportLock.lock()
+        defer { Self.transportLock.unlock() }
+        invalidateLocked()
+    }
+
     func startTunnel() throws {
-        tunnelLock.lock()
-        if tunnelConnecting {
-            let waitSemaphore = tunnelSemaphore
-            tunnelLock.unlock()
-
-            if let waitSemaphore {
-                waitSemaphore.wait()
-                waitSemaphore.signal()
+        Self.transportLock.lock()
+        defer { Self.transportLock.unlock() }
+        guard !LocationSimulationSession.isOpen else {
+            throw makeError("A location simulation already owns the developer connection.")
+        }
+        invalidateLocked()
+        let target = DeviceConnectionContext.targetIPAddress
+        let ports = RemotePairingPortResolver.candidates(for: target)
+        var lastError: NSError?
+        for port in ports {
+            RemotePairingPortResolver.recordAttempt(target: target, port: port)
+            do {
+                let tunnel = try createTunnel(hostname: "TLocation", deviceIP: target, port: port)
+                adapter = tunnel.adapter
+                handshake = tunnel.handshake
+                RemotePairingPortResolver.recordSuccess(target: target, port: port)
+                return
+            } catch {
+                let failure = error as NSError
+                lastError = failure
+                let ffi = LocationBootstrapFFIError(code: Int32(clamping: failure.code),
+                    subcode: Int32(clamping: failure.userInfo["IdeviceFFISubcode"] as? Int ?? 0),
+                    message: failure.localizedDescription)
+                let category = ColdBootstrapErrorClassifier.classify(stage: .remotePairing, statusCode: ffi.code, ffi: ffi).category
+                guard [.connectionReset, .connectionRefused, .remotePairingFailed, .timeout].contains(category) else { throw failure }
             }
-
-            if let lastTunnelError {
-                throw lastTunnelError
-            }
-            return
         }
-
-        tunnelConnecting = true
-        let completionSemaphore = DispatchSemaphore(value: 0)
-        tunnelSemaphore = completionSemaphore
-        tunnelLock.unlock()
-
-        var newAdapter: OpaquePointer?
-        var newHandshake: OpaquePointer?
-        var finalError: NSError?
-
-        defer {
-            tunnelLock.lock()
-            tunnelConnecting = false
-            tunnelSemaphore = nil
-            lastTunnelError = finalError
-            tunnelLock.unlock()
-            completionSemaphore.signal()
-        }
-
-        do {
-            let newTunnel = try createTunnel(hostname: "TLocation")
-            newAdapter = newTunnel.adapter
-            newHandshake = newTunnel.handshake
-        } catch let tunnelError as NSError {
-            finalError = tunnelError
-            throw tunnelError
-        }
-
-        if let handshake {
-            rsd_handshake_free(handshake)
-        }
-        if let adapter {
-            adapter_free(adapter)
-        }
-
-        adapter = newAdapter
-        handshake = newHandshake
+        throw lastError ?? makeError("No RemotePairing endpoint could be reached")
     }
 
     func ensureTunnel() throws {
-        if adapter == nil || handshake == nil {
-            try startTunnel()
+        Self.transportLock.lock()
+        defer { Self.transportLock.unlock() }
+        if adapter == nil || handshake == nil { try startTunnel() }
+    }
+
+    /// Only explicit connection operations may create a tunnel. Observers and
+    /// DDI checks borrow an established one, and invalidate it on socket loss.
+    func withConnectedTunnel<T>(_ body: (OpaquePointer, OpaquePointer) throws -> T) throws -> T {
+        Self.transportLock.lock()
+        defer { Self.transportLock.unlock() }
+        guard !LocationSimulationSession.isOpen, let adapter, let handshake else {
+            throw makeError("RemotePairing is not connected", code: -19)
+        }
+        do {
+            return try body(adapter, handshake)
+        } catch {
+            let failure = error as NSError
+            let ffi = LocationBootstrapFFIError(code: Int32(clamping: failure.code),
+                subcode: Int32(clamping: failure.userInfo["IdeviceFFISubcode"] as? Int ?? 0),
+                message: failure.localizedDescription)
+            if [32, 54, 60, 61, 65].contains(ColdBootstrapErrorClassifier.errno(from: ffi) ?? 0) {
+                invalidateLocked()
+                TunnelManager.shared.markDisconnected()
+            }
+            throw failure
         }
     }
 }

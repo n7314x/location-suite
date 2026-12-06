@@ -350,7 +350,7 @@ struct SettingsView: View {
                         "Warm Session State",
                         value: warmSessionKeeper.state.rawValue
                     )
-                    diagnosticRow("Target", value: "\(DeviceConnectionContext.targetIPAddress):49152")
+                    diagnosticRow("Target", value: "\(DeviceConnectionContext.targetIPAddress):\(RemotePairingPortResolver.lastAttempt(for: DeviceConnectionContext.targetIPAddress))")
 
                     if let trace = tunnel.lastColdBootstrap {
                         diagnosticRow("Cold Bootstrap Stage", value: trace.finalStage.displayName)
@@ -1074,6 +1074,10 @@ struct SettingsView: View {
     }
 
     private func redownloadDDIPressed() {
+        guard MountingProgress.shared.mountingThread == nil else {
+            ddiResultMessage = ("Wait for the current DDI installation to finish.", true)
+            return
+        }
         guard !isRedownloadingDDI else { return }
         Task {
             await MainActor.run {
@@ -1092,6 +1096,7 @@ struct SettingsView: View {
                 await MainActor.run {
                     isRedownloadingDDI = false
                     ddiResultMessage = (String(localized: "DDI files refreshed successfully."), false)
+                    MountingProgress.shared.pubMount()
                 }
             } catch {
                 let detail = error.localizedDescription

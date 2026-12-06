@@ -53,3 +53,8 @@ adi.pb
 
 # Xcode user state
 xcuserdata/
+
+# Pinned idevice FFI build inputs (scripts/prepare_idevice_ffi.sh)
+/ios/TLocation/idevice/idevice.h
+/ios/TLocation/idevice/libidevice_ffi.a
+/ios/TLocation/idevice/.download.*

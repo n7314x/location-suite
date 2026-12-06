@@ -7,6 +7,7 @@ on:
       - "ios/**"
       - "contracts/**"
       - "scripts/build_unsigned_ipa.sh"
+      - "scripts/prepare_idevice_ffi.sh"
       - "scripts/release_feed.py"
       - "scripts/verify_release.py"
       - "scripts/tests/**"
@@ -17,6 +18,7 @@ on:
       - "ios/**"
       - "contracts/**"
       - "scripts/build_unsigned_ipa.sh"
+      - "scripts/prepare_idevice_ffi.sh"
       - "scripts/release_feed.py"
       - "scripts/verify_release.py"
       - "scripts/tests/**"
@@ -54,6 +56,7 @@ jobs:
           test -f ios/TLocation.xcodeproj/project.pbxproj
           test -f ios/TLocation/Info.plist
           test -f ios/TLocation/TLocation.entitlements
+          bash scripts/prepare_idevice_ffi.sh
           test -f ios/TLocation/idevice/libidevice_ffi.a
           xcodebuild -project ios/TLocation.xcodeproj -list
 

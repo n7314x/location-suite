@@ -41,6 +41,15 @@ struct ColdBootstrapClassificationTests {
         #expect(classified(.tcpConnect, "Connection reset by peer", subcode: 54).category == .connectionReset)
     }
 
+    @Test func rustSocketDebugFormatPreservesDarwinErrno() {
+        let reset = LocationBootstrapFFIError(code: 1, subcode: 0, message: #"Socket(Os { code: 54, kind: ConnectionReset, message: "Connection reset by peer" })"#)
+        #expect(ColdBootstrapErrorClassifier.errno(from: reset) == 54)
+        #expect(ColdBootstrapErrorClassifier.remotePairingFailureStage(from: reset) == .remotePairing)
+        let pipe = classified(.remotePairing, #"Socket(Os { code: 32, kind: BrokenPipe, message: "Broken pipe" })"#)
+        #expect(pipe.errno == 32)
+        #expect(pipe.category == .connectionReset)
+    }
+
     @Test func pairingFailureClassification() {
         #expect(classified(.remotePairing, "pair verification rejected").category == .pairingRejected)
     }

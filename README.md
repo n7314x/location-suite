@@ -36,6 +36,8 @@ self-hosted or compatible Photon instance without changing the frontend.
 
 ## iOS IPA
 
+For direct Xcode builds, run `bash scripts/prepare_idevice_ffi.sh` first. The canonical build script and CI automatically fetch and SHA-256 verify the matching header and arm64 library pinned to StikDebug commit `63713ea2100660dc7066ee0e8d962858026f97aa`. The newer FFI supports Cryptex DDI installation on iOS 26.4 and later.
+
 The `Build iOS IPA` GitHub Actions workflow archives the existing TLocation-derived
 device target without code signing, packages `Payload/TLocation.app` as
 `LocationSuite.ipa`, validates the package, and uploads it in the

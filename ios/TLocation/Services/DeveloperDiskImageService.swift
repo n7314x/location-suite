@@ -8,6 +8,25 @@ import Foundation
 final class DeveloperDiskImageService {
     static let shared = DeveloperDiskImageService()
 
+    static var usesCryptexDDI: Bool {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return version.majorVersion > 26 || (version.majorVersion == 26 && version.minorVersion >= 4)
+    }
+
+    // Keep the two incompatible image formats in separate cache directories so
+    // an iOS upgrade can never reuse the legacy DMG or its manifest.
+    static var directoryURL: URL {
+        URL.documentsDirectory.appendingPathComponent(usesCryptexDDI ? "DDI_Cryptex" : "DDI", isDirectory: true)
+    }
+
+    static var filesAreReady: Bool {
+        downloadItems.allSatisfy { item in
+            let url = URL.documentsDirectory.appendingPathComponent(item.relativePath)
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber
+            return (size?.int64Value ?? 0) > 0
+        }
+    }
+
     private let fileManager: FileManager
     private let session: URLSession
 
@@ -19,9 +38,8 @@ final class DeveloperDiskImageService {
     func downloadMissingFiles() async throws {
         for item in Self.downloadItems {
             let destinationURL = URL.documentsDirectory.appendingPathComponent(item.relativePath)
-            guard !fileManager.fileExists(atPath: destinationURL.path) else {
-                continue
-            }
+            let size = (try? fileManager.attributesOfItem(atPath: destinationURL.path)[.size]) as? NSNumber
+            guard (size?.int64Value ?? 0) == 0 else { continue }
             try await downloadFile(from: item.urlString, to: destinationURL)
         }
     }
@@ -93,23 +111,16 @@ final class DeveloperDiskImageService {
         progressHandler?(1.0, String(localized: "DDI download complete."))
     }
 
-    private static let downloadItems: [DDIDownloadItem] = [
-        .init(
-            name: "Build Manifest",
-            relativePath: "DDI/BuildManifest.plist",
-            urlString: "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist"
-        ),
-        .init(
-            name: "Image",
-            relativePath: "DDI/Image.dmg",
-            urlString: "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg"
-        ),
-        .init(
-            name: "TrustCache",
-            relativePath: "DDI/Image.dmg.trustcache",
-            urlString: "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/Image.dmg.trustcache"
-        )
-    ]
+    private static var downloadItems: [DDIDownloadItem] {
+        let folder = usesCryptexDDI ? "DDI_Cryptex" : "DDI"
+        let remoteFolder = usesCryptexDDI ? "Xcode_iOS_DDI_Cryptex" : "Xcode_iOS_DDI_Personalized"
+        let base = "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/\(remoteFolder)"
+        var files = ["BuildManifest.plist", "Image.dmg", "Image.dmg.trustcache"]
+        if usesCryptexDDI { files += ["Image.dmg.cryptex_info", "Image.dmg.root_hash"] }
+        return files.map { file in
+            DDIDownloadItem(name: file, relativePath: "\(folder)/\(file)", urlString: "\(base)/\(file)")
+        }
+    }
 }
 
 private struct DDIDownloadItem {

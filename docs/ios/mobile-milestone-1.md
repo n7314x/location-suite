@@ -16,9 +16,10 @@ on the Chromebook backend after setup and does not require a jailbreak.
    `libidevice_ffi.a` to create the RPPairing tunnel from that endpoint and the
    imported pairing record.
 4. `DeveloperDiskImageService` downloads Apple's personalized Developer Disk
-   Image artifacts from the public `doronz88/DeveloperDiskImage` mirror into the
-   app's Documents directory. `MountingProgress` mounts the image through the
-   developer image-mounter service.
+   Image artifacts from the public `doronz88/DeveloperDiskImage` mirror. On iOS
+   26.4 and later it downloads five Cryptex assets into a separate cache and
+   installs the DDI via cryptexd; older systems use the personalized image mounter.
+   DDI readiness is checked only after a successful RemotePairing connection.
 5. `simulate_location` opens the remote developer service and retains a
    `LocationSimulationHandle`. The map sends coordinate changes through the same
    open session and resends the selected coordinate every four seconds. Stop

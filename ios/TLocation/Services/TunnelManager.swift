@@ -88,8 +88,8 @@ final class TunnelManager: ObservableObject {
 
             switch failure.stage {
             case .rsdConnect, .locationSimulationChannel, .coordinateSet, .ready:
-                self.isConnected = true
-                self.endpointReachability = .reachable
+                self.isConnected = ![.connectionReset, .connectionRefused, .noRoute, .timeout].contains(failure.category)
+                self.endpointReachability = self.isConnected ? .reachable : .unreachable
             case .waitingForTunnel, .tcpConnect, .remotePairing:
                 self.isConnected = false
                 self.endpointReachability = failure.category == .pairingRejected
@@ -122,7 +122,7 @@ final class TunnelManager: ObservableObject {
             return
         }
 
-        guard !LocationSimulationSession.isOpen else {
+        guard !LocationSimulationSession.isOpen, !LocationSimulationSession.isMaintained else {
             LogManager.shared.addInfoLog(
                 "Fresh tunnel start skipped: the warm location-simulation session is still open."
             )
@@ -195,8 +195,7 @@ final class TunnelManager: ObservableObject {
                     subcode: Int32(clamping: nsError.userInfo["IdeviceFFISubcode"] as? Int ?? 0),
                     message: nsError.localizedDescription
                 )
-                let socketErrno = ColdBootstrapErrorClassifier.errno(from: ffi)
-                let stage: ColdBootstrapStage = socketErrno == nil ? .remotePairing : .tcpConnect
+                let stage = ColdBootstrapErrorClassifier.remotePairingFailureStage(from: ffi)
                 measurements.append(ColdBootstrapStageMeasurement(
                     attempt: attempt,
                     stage: stage,
@@ -216,7 +215,7 @@ final class TunnelManager: ObservableObject {
                         sequence: sequence,
                         timestamp: timestamp,
                         targetHost: target,
-                        targetPort: 49152,
+                        targetPort: RemotePairingPortResolver.lastAttempt(for: target),
                         underlyingNetwork: underlyingNetwork,
                         measurements: measurements,
                         retryCount: retryCount,
@@ -242,10 +241,11 @@ final class TunnelManager: ObservableObject {
         case .success:
             isConnected = true
             endpointReachability = .reachable
+            lastColdBootstrap = nil
             lastConnectionFailureCategory = nil
             lastConnectionFailure = nil
             LogManager.shared.addInfoLog(
-                "Tunnel connected successfully to \(DeviceConnectionContext.targetIPAddress):49152"
+                "Tunnel connected successfully to \(DeviceConnectionContext.targetIPAddress):\(RemotePairingPortResolver.lastAttempt(for: DeviceConnectionContext.targetIPAddress))"
             )
             mountDeveloperDiskImageIfNeeded()
         case .failure(let error):
@@ -264,19 +264,17 @@ final class TunnelManager: ObservableObject {
             }
             isConnected = false
             endpointReachability = .unreachable
-            lastConnectionFailureCategory = Self.failureCategory(for: error)
+            if let failure = outcome.trace?.failure {
+                lastConnectionFailureCategory = Self.legacyCategory(for: failure.category)
+            } else {
+                lastConnectionFailureCategory = Self.failureCategory(for: error)
+            }
             lastConnectionFailure = error.localizedDescription
             handleStartFailure(error, showErrorUI: showErrorUI)
         }
     }
 
     private func mountDeveloperDiskImageIfNeeded() {
-        let trustcachePath = URL.documentsDirectory.appendingPathComponent("DDI/Image.dmg.trustcache").path
-        guard FileManager.default.fileExists(atPath: trustcachePath),
-              !MountingProgress.shared.coolisMounted,
-              MountingProgress.shared.mountingThread == nil else {
-            return
-        }
         MountingProgress.shared.pubMount()
     }
 
@@ -297,7 +295,7 @@ final class TunnelManager: ObservableObject {
             let errnoLine = failure.errno.map { "\nerrno: \($0)" } ?? ""
             showAlert(
                 title: failure.userTitle,
-                message: "\(failure.userMessage)\n\nTarget: \(DeviceConnectionContext.targetIPAddress):49152\nStage: \(failure.stage.displayName)\nStatus: \(failure.statusCode)\(errnoLine)\n\nTechnical details:\n\(failure.detail)",
+                message: "\(failure.userMessage)\n\nTarget: \(DeviceConnectionContext.targetIPAddress):\(RemotePairingPortResolver.lastAttempt(for: DeviceConnectionContext.targetIPAddress))\nStage: \(failure.stage.displayName)\nStatus: \(failure.statusCode)\(errnoLine)\n\nTechnical details:\n\(failure.detail)",
                 showOk: false,
                 showTryAgain: true
             ) { shouldTryAgain in
@@ -441,7 +439,7 @@ func markTunnelDisconnected() {
 }
 
 private func tunnelConnectionLogMessage(for error: NSError) -> String {
-    let target = "\(DeviceConnectionContext.targetIPAddress):49152"
+    let target = "\(DeviceConnectionContext.targetIPAddress):\(RemotePairingPortResolver.lastAttempt(for: DeviceConnectionContext.targetIPAddress))"
     let detail = BootstrapDiagnosticPrivacy.sanitize(error.localizedDescription)
     return "Tunnel connection failed for \(target): \(detail) (Domain: \(error.domain), Code: \(error.code))"
 }
@@ -514,7 +512,7 @@ private func tunnelConnectionAlertMessage(for error: NSError) -> String {
         localized: """
         \(likelyCause)
 
-        Target: \(targetIP):49152
+        Target: \(targetIP):\(RemotePairingPortResolver.lastAttempt(for: targetIP))
         Expected LocalDevVPN IP: \(defaultIP)
 
         Try this:

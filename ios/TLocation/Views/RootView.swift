@@ -160,7 +160,6 @@ struct RootView: View {
         }
         .onAppear {
             startTunnelInBackground()
-            MountingProgress.shared.checkforMounted()
             signing.refreshIfPossible(reason: "launch")
             evaluateExpiryWarning()
         }
@@ -184,9 +183,6 @@ struct RootView: View {
             // Cheap existence check only. `prepareURL()` does directory creation and a
             // full byte-compare, which must not run on the main thread once per second.
             pairingExists = FileManager.default.fileExists(atPath: PairingFileStore.url.path)
-            if mounting.mountingThread == nil, !mounting.coolisMounted {
-                MountingProgress.shared.checkforMounted()
-            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .showPairingFilePicker)) { _ in
             isShowingPairingFilePicker = true
@@ -509,7 +505,6 @@ struct RootView: View {
     private func retryConnection() {
         markTunnelDisconnected()
         startTunnelAfterPendingLocationCommands()
-        MountingProgress.shared.checkforMounted()
     }
 
     private func importPairingFile(_ result: Result<URL, Error>) {

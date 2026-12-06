@@ -89,7 +89,7 @@ struct LocationBootstrapError: Codable, Equatable, Sendable {
         case .timeout:
             return "The phone-local endpoint did not answer before the bounded connection attempts timed out."
         case .connectionReset:
-            return "The phone-local endpoint accepted the connection and then reset it."
+            return "The transport closed before the operation completed. Reconnect LocalDevVPN and retry; a fresh pairing or RemotePairing port may be needed."
         case .pairingRejected:
             return "The phone-local endpoint accepted the connection, but RemotePairing authentication failed. Import a valid pairing file."
         case .remotePairingFailed:
@@ -163,7 +163,11 @@ enum ColdBootstrapErrorClassifier {
         let socketErrno = errno(from: ffi)
 
         let category: ColdBootstrapFailureCategory
-        if stage == .waitingForTunnel && (
+        if ffi?.code == -18 || lower.contains("parse target ip") {
+            category = .invalidTarget
+        } else if ffi?.code == -17 || lower.contains("pairing file not found") || lower.contains("failed to read pairing file") {
+            category = .pairingFileUnreadable
+        } else if stage == .waitingForTunnel && (
             lower.contains("vpn") || lower.contains("network unavailable")
         ) {
             category = .localVPNUnavailable
@@ -173,7 +177,7 @@ enum ColdBootstrapErrorClassifier {
             category = .connectionRefused
         } else if socketErrno == 60 || lower.contains("timed out") || lower.contains("timeout") {
             category = .timeout
-        } else if socketErrno == 54 || lower.contains("connection reset") {
+        } else if [32, 54].contains(socketErrno ?? 0) || lower.contains("connection reset") || lower.contains("broken pipe") {
             category = .connectionReset
         } else {
             switch stage {
@@ -211,11 +215,19 @@ enum ColdBootstrapErrorClassifier {
         )
     }
 
+    /// The combined FFI operation does not expose the connection/handshake
+    /// boundary. Only explicit connect failures belong to the TCP stage.
+    static func remotePairingFailureStage(from ffi: LocationBootstrapFFIError?) -> ColdBootstrapStage {
+        let value = errno(from: ffi)
+        return [60, 61, 65].contains(value ?? 0) ? .tcpConnect : .remotePairing
+    }
+
     static func errno(from ffi: LocationBootstrapFFIError?) -> Int32? {
         guard let ffi else { return nil }
         let patterns = [
             #"os error\s+(\d+)"#,
             #"errno[\s:=]+(\d+)"#,
+            #"\bOs\s*\{\s*code:\s*(\d+)"#,
         ]
         for pattern in patterns {
             guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
@@ -229,7 +241,7 @@ enum ColdBootstrapErrorClassifier {
             }
             return value
         }
-        return [54, 60, 61, 65].contains(ffi.subcode) ? ffi.subcode : nil
+        return [32, 54, 60, 61, 65].contains(ffi.subcode) ? ffi.subcode : nil
     }
 }
 
