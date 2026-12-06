@@ -85,6 +85,7 @@ private enum ExternalLocationAction: Identifiable {
 struct RootView: View {
     @ObservedObject private var tunnel = TunnelManager.shared
     @ObservedObject private var mounting = MountingProgress.shared
+    @ObservedObject private var ddiDownload = DDIDownloadCoordinator.shared
     @ObservedObject private var signing = SigningExpiryMonitor.shared
 
     @Environment(\.scenePhase) private var scenePhase
@@ -386,7 +387,7 @@ struct RootView: View {
                 readinessRow(
                     title: String(localized: "Developer Disk Image mounted"),
                     isDone: mounting.coolisMounted,
-                    guidance: String(localized: "Waiting for the Developer Disk Image (DDI) to download and mount."),
+                    guidance: ddiDownload.status,
                     showsProgress: mounting.mountingThread != nil
                 )
             }
@@ -503,6 +504,7 @@ struct RootView: View {
     /// The other two are immediate on purpose: they are what makes the tap feel
     /// answered, and neither touches the device's location-simulation service.
     private func retryConnection() {
+        DDIDownloadCoordinator.shared.request(force: true)
         markTunnelDisconnected()
         startTunnelAfterPendingLocationCommands()
     }

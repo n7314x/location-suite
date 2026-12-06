@@ -190,15 +190,18 @@ final class JITEnableContext {
         invalidateLocked()
     }
 
-    func startTunnel() throws {
+    func startTunnel(target suppliedTarget: String? = nil, candidatePorts suppliedPorts: [UInt16]? = nil) throws {
         Self.transportLock.lock()
         defer { Self.transportLock.unlock() }
+        guard !LocalPairingActivity.isActive else {
+            throw makeError("On-device pairing is in progress.", code: -20)
+        }
         guard !LocationSimulationSession.isOpen else {
             throw makeError("A location simulation already owns the developer connection.")
         }
         invalidateLocked()
-        let target = DeviceConnectionContext.targetIPAddress
-        let ports = RemotePairingPortResolver.candidates(for: target)
+        let target = suppliedTarget ?? DeviceConnectionContext.targetIPAddress
+        let ports = suppliedPorts ?? RemotePairingPortResolver.candidates(for: target)
         var lastError: NSError?
         for port in ports {
             RemotePairingPortResolver.recordAttempt(target: target, port: port)
@@ -211,6 +214,7 @@ final class JITEnableContext {
             } catch {
                 let failure = error as NSError
                 lastError = failure
+                LogManager.shared.addWarningLog("RemotePairing at \(target):\(port) failed: \(BootstrapDiagnosticPrivacy.sanitize(failure.localizedDescription))")
                 let ffi = LocationBootstrapFFIError(code: Int32(clamping: failure.code),
                     subcode: Int32(clamping: failure.userInfo["IdeviceFFISubcode"] as? Int ?? 0),
                     message: failure.localizedDescription)

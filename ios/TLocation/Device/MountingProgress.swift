@@ -25,7 +25,9 @@ final class MountingProgress: ObservableObject {
         guard TunnelManager.shared.isConnected,
               !LocationSimulationSession.isOpen,
               !LocationSimulationSession.isMaintained,
-              mountingThread == nil else { return }
+              mountingThread == nil,
+              !LocalPairingActivity.isActive,
+              !DeveloperDiskImageService.shared.isTransferInProgress else { return }
 
         let thread = Thread { [weak self] in
             guard let self else { return }

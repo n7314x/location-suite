@@ -89,7 +89,7 @@ struct LocationBootstrapError: Codable, Equatable, Sendable {
         case .timeout:
             return "The phone-local endpoint did not answer before the bounded connection attempts timed out."
         case .connectionReset:
-            return "The transport closed before the operation completed. Reconnect LocalDevVPN and retry; a fresh pairing or RemotePairing port may be needed."
+            return "The transport closed before RemotePairing finished. On iOS 27, use Settings > Pair This iPhone to create a fresh pairing, then retry. Check LocalDevVPN and Local Network access."
         case .pairingRejected:
             return "The phone-local endpoint accepted the connection, but RemotePairing authentication failed. Import a valid pairing file."
         case .remotePairingFailed:
@@ -177,7 +177,7 @@ enum ColdBootstrapErrorClassifier {
             category = .connectionRefused
         } else if socketErrno == 60 || lower.contains("timed out") || lower.contains("timeout") {
             category = .timeout
-        } else if [32, 54].contains(socketErrno ?? 0) || lower.contains("connection reset") || lower.contains("broken pipe") {
+        } else if [32, 54].contains(socketErrno ?? 0) || lower.contains("connection reset") || lower.contains("broken pipe") || lower.contains("unexpectedeof") || lower.contains("unexpected eof") || lower.contains("early eof") {
             category = .connectionReset
         } else {
             switch stage {

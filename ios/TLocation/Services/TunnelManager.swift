@@ -122,6 +122,7 @@ final class TunnelManager: ObservableObject {
             return
         }
 
+        guard !LocalPairingActivity.isActive else { return }
         guard !LocationSimulationSession.isOpen, !LocationSimulationSession.isMaintained else {
             LogManager.shared.addInfoLog(
                 "Fresh tunnel start skipped: the warm location-simulation session is still open."
@@ -176,6 +177,7 @@ final class TunnelManager: ObservableObject {
         let startedAt = Date()
         var measurements: [ColdBootstrapStageMeasurement] = []
         var retryCount = 0
+        let candidatePorts = RemotePairingPortResolver.candidates(for: target)
 
         while true {
             let attempt = retryCount + 1
@@ -186,7 +188,7 @@ final class TunnelManager: ObservableObject {
             ))
             let operationStartedAt = Date()
             do {
-                try JITEnableContext.shared.startTunnel()
+                try JITEnableContext.shared.startTunnel(target: target, candidatePorts: candidatePorts)
                 return StartOutcome(result: .success(()), trace: nil)
             } catch {
                 let nsError = error as NSError
@@ -236,6 +238,7 @@ final class TunnelManager: ObservableObject {
 
     private func finishStart(_ outcome: StartOutcome, showErrorUI: Bool) {
         isStarting = false
+        guard !LocalPairingActivity.isActive else { return }
 
         switch outcome.result {
         case .success:

@@ -80,6 +80,8 @@ private let syncTimestampFormatter: DateFormatter = {
 struct SettingsView: View {
     @AppStorage("keepAliveLocation") private var keepAliveLocation = true
     @AppStorage(UserDefaults.Keys.targetDeviceIP) private var targetDeviceIP = DeviceConnectionContext.defaultTargetIPAddress
+    @AppStorage(RemotePairingPortResolver.overrideKey) private var remotePairingPort = ""
+    @ObservedObject private var ddiDownload = DDIDownloadCoordinator.shared
     /// Off by default — the user must opt in. Read live by the resend loop in
     /// `LocationSimulationView`, so this only ever affects the periodic resends
     /// of an already-active simulation, never the initial "Simulate Location"
@@ -189,6 +191,17 @@ struct SettingsView: View {
                         .disabled(isImportingFile)
                     }
 
+                    if #available(iOS 27.0, *) {
+                        NavigationLink {
+                            LocalDevicePairingView()
+                        } label: {
+                            Label("Pair This iPhone", systemImage: "iphone.gen3.radiowaves.left.and.right")
+                        }
+                        .disabled(simulationSessionOpen || isImportingFile)
+                        Text("Create a new RemotePairing record directly on this iPhone if the current record cannot connect.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+
                     if isImportingFile {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
@@ -287,6 +300,19 @@ struct SettingsView: View {
                             .keyboardType(.numbersAndPunctuation)
                             .frame(maxWidth: 160)
                     }
+                    HStack {
+                        Text("RemotePairing Port")
+                        Spacer()
+                        TextField("Automatic (49152 fallback)", text: $remotePairingPort)
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.numberPad)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !remotePairingPort.isEmpty && (UInt16(remotePairingPort) ?? 0) == 0 {
+                        Text("Enter a port from 1 to 65535, or clear the field for automatic discovery.")
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                    Text(ddiDownload.status).font(.caption).foregroundStyle(.secondary)
                     Button { showDDIConfirmation = true } label: {
                         Label("Redownload DDI", systemImage: "arrow.down.circle")
                     }

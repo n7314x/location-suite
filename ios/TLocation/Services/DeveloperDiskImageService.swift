@@ -29,6 +29,27 @@ final class DeveloperDiskImageService {
 
     private let fileManager: FileManager
     private let session: URLSession
+    private let transferLock = NSLock()
+    private var transferInProgress = false
+
+    var isTransferInProgress: Bool {
+        transferLock.lock()
+        defer { transferLock.unlock() }
+        return transferInProgress
+    }
+
+    private func beginTransfer() throws {
+        transferLock.lock()
+        defer { transferLock.unlock() }
+        guard !transferInProgress else { throw DDIDownloadError.busy }
+        transferInProgress = true
+    }
+
+    private func finishTransfer() {
+        transferLock.lock()
+        transferInProgress = false
+        transferLock.unlock()
+    }
 
     init(fileManager: FileManager = .default, session: URLSession = .shared) {
         self.fileManager = fileManager
@@ -36,6 +57,8 @@ final class DeveloperDiskImageService {
     }
 
     func downloadMissingFiles() async throws {
+        try beginTransfer()
+        defer { finishTransfer() }
         for item in Self.downloadItems {
             let destinationURL = URL.documentsDirectory.appendingPathComponent(item.relativePath)
             let size = (try? fileManager.attributesOfItem(atPath: destinationURL.path)[.size]) as? NSNumber
@@ -70,10 +93,13 @@ final class DeveloperDiskImageService {
             withIntermediateDirectories: true
         )
 
+        let bytes = (try fileManager.attributesOfItem(atPath: temporaryURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard bytes > 0 else { throw DDIDownloadError.invalidResponse }
         if fileManager.fileExists(atPath: destinationURL.path) {
-            try fileManager.removeItem(at: destinationURL)
+            _ = try fileManager.replaceItemAt(destinationURL, withItemAt: temporaryURL)
+        } else {
+            try fileManager.moveItem(at: temporaryURL, to: destinationURL)
         }
-        try fileManager.moveItem(at: temporaryURL, to: destinationURL)
 
         let attributes = try? fileManager.attributesOfItem(atPath: destinationURL.path)
         let size = (attributes?[.size] as? Int).map(String.init) ?? "unknown"
@@ -81,30 +107,22 @@ final class DeveloperDiskImageService {
     }
 
     func redownload(progressHandler: ((Double, String) -> Void)? = nil) async throws {
-        let totalStages = Double(Self.downloadItems.count + 1)
-        var completedStages = 0.0
-
-        LogManager.shared.addInfoLog("DDI redownload requested; removing the existing files")
-        progressHandler?(0.0, String(localized: "Removing existing DDI files…"))
-        for item in Self.downloadItems {
-            let fileURL = URL.documentsDirectory.appendingPathComponent(item.relativePath)
-            if fileManager.fileExists(atPath: fileURL.path) {
-                try fileManager.removeItem(at: fileURL)
-            }
+        try beginTransfer()
+        defer { finishTransfer() }
+        let items = Self.downloadItems
+        let staging = Self.directoryURL.deletingLastPathComponent().appendingPathComponent("DDI-download-" + UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: staging) }
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+        // Keep the existing cache intact if the network fails halfway through.
+        for (index, item) in items.enumerated() {
+            progressHandler?(Double(index) / Double(items.count), "Downloading \(item.name)…")
+            let destination = staging.appendingPathComponent(URL(fileURLWithPath: item.relativePath).lastPathComponent)
+            try await downloadFile(from: item.urlString, to: destination)
         }
-
-        completedStages += 1.0
-        progressHandler?(completedStages / totalStages, String(localized: "Starting downloads…"))
-
-        for item in Self.downloadItems {
-            // `item.name` stays English: these are the literal artefact names
-            // inside Apple's DDI package, not prose.
-            let name = item.name
-            progressHandler?(completedStages / totalStages, String(localized: "Downloading \(name)…"))
-            let destinationURL = URL.documentsDirectory.appendingPathComponent(item.relativePath)
-            try await downloadFile(from: item.urlString, to: destinationURL)
-            completedStages += 1.0
-            progressHandler?(completedStages / totalStages, String(localized: "\(name) ready"))
+        if fileManager.fileExists(atPath: Self.directoryURL.path) {
+            _ = try fileManager.replaceItemAt(Self.directoryURL, withItemAt: staging)
+        } else {
+            try fileManager.moveItem(at: staging, to: Self.directoryURL)
         }
 
         LogManager.shared.addInfoLog("DDI redownload complete")
@@ -130,12 +148,15 @@ private struct DDIDownloadItem {
 }
 
 enum DDIDownloadError: LocalizedError {
+    case busy
     case invalidURL(String)
     case invalidResponse
     case badStatus(Int)
 
     var errorDescription: String? {
         switch self {
+        case .busy:
+            return "Another DDI download is already in progress."
         case .invalidURL(let string):
             return String(localized: "Invalid download URL: \(string)")
         case .invalidResponse:

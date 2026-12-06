@@ -20,6 +20,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remotepairing._tcp</string>
+		<string>_remotepairing-pairable-host._tcp</string>
 		<string>_tlocation._tcp</string>
 		<string>_tlocation._udp</string>
 	</array>

@@ -20,7 +20,7 @@ struct TLocationApp: App {
         WindowGroup {
             RootView()
                 .task {
-                    await downloadMissingDeveloperDiskImageFiles()
+                    DDIDownloadCoordinator.shared.start()
                 }
                 .task {
                     await UpdateService.shared.checkIfNeeded()
@@ -77,6 +77,7 @@ struct TLocationApp: App {
         case .background:
             shouldAttemptTunnelReconnect = true
         case .active:
+            DDIDownloadCoordinator.shared.request()
             Task { await UpdateService.shared.checkIfNeeded() }
             // `scenePhase` itself is not read here: `onChange` hands us the new
             // phase, and the environment value it mirrors may not have been
@@ -128,20 +129,4 @@ struct TLocationApp: App {
         }
     }
 
-    private func downloadMissingDeveloperDiskImageFiles() async {
-        do {
-            try await DeveloperDiskImageService.shared.downloadMissingFiles()
-            MountingProgress.shared.pubMount()
-        } catch {
-            LogManager.shared.addErrorLog("DDI download failed: \(error.localizedDescription)")
-            await MainActor.run {
-                let detail = error.localizedDescription
-                showAlert(
-                    title: String(localized: "An Error has Occurred"),
-                    message: String(localized: "Could not download the Developer Disk Image (DDI): \(detail)"),
-                    showOk: true
-                )
-            }
-        }
-    }
 }

@@ -5,6 +5,7 @@ import Darwin
 /// peer). DNS-SD resolution does not open a disposable TCP pairing socket.
 enum RemotePairingPortResolver {
     static let fallback: UInt16 = 49152
+    static let overrideKey = "LocationSuiteRemotePairingPort"
     private static let lock = NSLock()
     private static var verifiedPorts: [String: UInt16] = [:]
     private static var attemptedPorts: [String: UInt16] = [:]
@@ -16,8 +17,14 @@ enum RemotePairingPortResolver {
     }
 
     static func candidates(for target: String) -> [UInt16] {
+        let override = (UserDefaults.standard.string(forKey: overrideKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let port = UInt16(override), port > 0 {
+            LogManager.shared.addInfoLog("RemotePairing manual port: \(port)")
+            return [port]
+        }
         let discovery = RemotePairingBonjourDiscovery(target: target)
-        let discovered = discovery.resolve(timeout: 2)
+        let discovered = discovery.resolve(timeout: 3)
         lock.lock()
         let cached = verifiedPorts[target]
         lock.unlock()
@@ -25,6 +32,9 @@ enum RemotePairingPortResolver {
         for port in [discovered, cached, fallback].compactMap({ $0 }) where !candidates.contains(port) {
             candidates.append(port)
         }
+        let discoveredText = discovered.map(String.init) ?? "not found"
+        let cachedText = cached.map(String.init) ?? "none"
+        LogManager.shared.addInfoLog("RemotePairing discovery: Bonjour port \(discoveredText); verified cache \(cachedText); candidates \(candidates.map(String.init).joined(separator: ", ")).")
         return candidates
     }
 
@@ -32,6 +42,7 @@ enum RemotePairingPortResolver {
         lock.lock()
         attemptedPorts[target] = port
         lock.unlock()
+        LogManager.shared.addInfoLog("Opening authenticated RemotePairing transport to \(target):\(port)")
     }
 
     static func recordSuccess(target: String, port: UInt16) {
@@ -98,6 +109,10 @@ private final class RemotePairingBonjourDiscovery: NSObject, NetServiceBrowserDe
         service.delegate = self
         service.includesPeerToPeer = true
         service.resolve(withTimeout: 2)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        LogManager.shared.addWarningLog("RemotePairing Bonjour discovery failed; check Local Network permission.")
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {

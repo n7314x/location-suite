@@ -48,6 +48,7 @@ struct ColdBootstrapClassificationTests {
         let pipe = classified(.remotePairing, #"Socket(Os { code: 32, kind: BrokenPipe, message: "Broken pipe" })"#)
         #expect(pipe.errno == 32)
         #expect(pipe.category == .connectionReset)
+        #expect(classified(.remotePairing, "Socket(Kind(UnexpectedEof))").category == .connectionReset)
     }
 
     @Test func pairingFailureClassification() {

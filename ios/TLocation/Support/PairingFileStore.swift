@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import idevice
 import UniformTypeIdentifiers
 
 enum PairingFileStore {
@@ -41,6 +42,20 @@ enum PairingFileStore {
     }
 
     static func replace(with sourceURL: URL, fileManager: FileManager = .default) throws {
+        // Validate before overwriting either copy. A Lockdown-only plist is
+        // not a usable RemotePairing file, even if it has the right extension.
+        var handle: OpaquePointer?
+        if let error = sourceURL.path.withCString({ rp_pairing_file_read($0, &handle) }) {
+            idevice_error_free(error)
+            if let handle { rp_pairing_file_free(handle) }
+            throw NSError(domain: "LocationSuite.Pairing", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "This is not a valid RemotePairing record. Generate a fresh RPPairing file, or use Pair This iPhone."
+            ])
+        }
+        guard let handle else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        rp_pairing_file_free(handle)
         try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         let documentsDestination = documentsURL
@@ -48,6 +63,7 @@ enum PairingFileStore {
             try replaceItem(at: documentsDestination, with: sourceURL, fileManager: fileManager)
         }
 
+        protectPairingFile(at: documentsDestination, fileManager: fileManager)
         try replaceItem(at: url, with: documentsDestination, fileManager: fileManager)
         protectPairingFile(at: url, fileManager: fileManager)
     }
